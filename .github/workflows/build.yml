@@ -70,6 +70,11 @@ jobs:
           import android.content.SharedPreferences;
           import android.graphics.Canvas;
           import android.graphics.Color;
+          import android.graphics.LinearGradient;
+          import android.graphics.RadialGradient;
+          import android.graphics.Shader;
+          import android.media.AudioManager;
+          import android.media.ToneGenerator;
           import android.graphics.Paint;
           import android.graphics.Path;
           import android.os.Bundle;
@@ -92,7 +97,10 @@ jobs:
                   ArrayList<float[]> enemies = new ArrayList<>();
                   float[][] stars = new float[60][2];
                   SharedPreferences save;
-                  float shipX, u;
+                  float shipX, u, shake;
+                  ArrayList<float[]> sparks = new ArrayList<>();
+                  ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 60);
+                  Shader sky;
                   int score, best, lives, frame;
                   boolean over;
                   long last;
@@ -108,6 +116,8 @@ jobs:
                   void reset() {
                       bullets.clear();
                       enemies.clear();
+                      sparks.clear();
+                      shake = 0;
                       score = 0;
                       lives = 3;
                       frame = 0;
@@ -118,6 +128,7 @@ jobs:
                   protected void onSizeChanged(int w, int h, int ow, int oh) {
                       u = w / 100f;
                       shipX = w / 2f;
+                      sky = new LinearGradient(0, 0, 0, h, Color.rgb(2, 3, 14), Color.rgb(28, 14, 52), Shader.TileMode.CLAMP);
                   }
 
                   void update() {
@@ -144,16 +155,28 @@ jobs:
                               if (Math.hypot(q[0] - e[0], q[1] - e[1]) < 6 * u) {
                                   bullets.remove(j);
                                   score++;
+                              boom(e[0], e[1]);
+                              tone.startTone(ToneGenerator.TONE_PROP_BEEP, 60);
                                   dead = true;
                                   break;
                               }
                           }
                           if (!dead && (e[1] > h || Math.hypot(shipX - e[0], shipY - e[1]) < 10 * u)) {
                               lives--;
+                              boom(e[0], Math.min(e[1], shipY));
+                              shake = 20;
+                              tone.startTone(ToneGenerator.TONE_CDMA_ABBR_ALERT, 200);
                               dead = true;
                           }
                           if (dead) enemies.remove(i);
                       }
+                      for (int i = sparks.size() - 1; i >= 0; i--) {
+                          float[] k = sparks.get(i);
+                          k[0] += k[2];
+                          k[1] += k[3];
+                          if (--k[4] <= 0) sparks.remove(i);
+                      }
+                      if (shake > 0) shake--;
                       if (lives <= 0) {
                           over = true;
                           if (score > best) {
@@ -163,35 +186,71 @@ jobs:
                       }
                   }
 
+                  void boom(float x, float y) {
+                      for (int i = 0; i < 30; i++) {
+                          double a = r.nextDouble() * Math.PI * 2;
+                          float v = (0.2f + r.nextFloat()) * u;
+                          sparks.add(new float[]{x, y, (float) Math.cos(a) * v, (float) Math.sin(a) * v, 15 + r.nextInt(20)});
+                      }
+                  }
+
+                  void glow(Canvas c, float x, float y, float rad, int color) {
+                      p.setShader(new RadialGradient(x, y, rad, color, color & 0x00FFFFFF, Shader.TileMode.CLAMP));
+                      c.drawCircle(x, y, rad, p);
+                      p.setShader(null);
+                  }
+
+                  void shape(Canvas c, float x, float y, float dir, int color, float... pts) {
+                      Path path = new Path();
+                      path.moveTo(x + pts[0] * u, y + pts[1] * u * dir);
+                      for (int i = 2; i < pts.length; i += 2) path.lineTo(x + pts[i] * u, y + pts[i + 1] * u * dir);
+                      path.close();
+                      p.setColor(color);
+                      c.drawPath(path, p);
+                  }
+
+                  // dir = 1: nose up, dir = -1: nose down
+                  void jet(Canvas c, float x, float y, float dir, int body, int wing) {
+                      float flame = 3 + r.nextFloat() * 3;
+                      glow(c, x, y + 7 * u * dir, flame * u, Color.rgb(255, 150, 30));
+                      shape(c, x, y, dir, wing, 0, -2, 8, 4, 8, 6, 1, 4, -1, 4, -8, 6, -8, 4);
+                      shape(c, x, y, dir, wing, 0, 3, 4, 7, 4, 8, -4, 8, -4, 7);
+                      shape(c, x, y, dir, body, 0, -9, 2, -3, 2, 6, 0, 7, -2, 6, -2, -3);
+                      shape(c, x, y, dir, Color.rgb(90, 200, 255), 0, -5, 1, -2, 0, 0, -1, -2);
+                  }
+
                   @Override
                   protected void onDraw(Canvas c) {
                       int w = getWidth(), h = getHeight();
                       long now = System.currentTimeMillis();
                       if (!over && now - last >= 15) { last = now; update(); }
 
-                      c.drawColor(Color.rgb(8, 10, 30));
-                      p.setColor(Color.GRAY);
-                      for (float[] s : stars) c.drawCircle(s[0] * w, (s[1] * h + frame * 2) % h, u * 0.3f, p);
-
-                      p.setColor(Color.YELLOW);
-                      for (float[] q : bullets) c.drawRect(q[0] - u * 0.6f, q[1] - 2 * u, q[0] + u * 0.6f, q[1] + u, p);
-
-                      for (float[] e : enemies) {
-                          p.setColor(Color.rgb(230, 60, 60));
-                          c.drawCircle(e[0], e[1], 5 * u, p);
-                          p.setColor(Color.WHITE);
-                          c.drawCircle(e[0] - 2 * u, e[1], u, p);
-                          c.drawCircle(e[0] + 2 * u, e[1], u, p);
+                      p.setShader(sky);
+                      c.drawRect(0, 0, w, h, p);
+                      p.setShader(null);
+                      glow(c, w * 0.8f, h * 0.25f, 45 * u, Color.argb(70, 120, 60, 200));
+                      glow(c, w * 0.15f, h * 0.7f, 40 * u, Color.argb(60, 30, 110, 190));
+                      for (int i = 0; i < stars.length; i++) {
+                          int layer = i % 3 + 1;
+                          p.setColor(Color.argb(70 * layer, 255, 255, 255));
+                          c.drawCircle(stars[i][0] * w, (stars[i][1] * h + frame * layer * 1.5f) % h, u * 0.15f * layer, p);
                       }
 
-                      float y = h - 18 * u;
-                      Path ship = new Path();
-                      ship.moveTo(shipX, y - 7 * u);
-                      ship.lineTo(shipX - 6 * u, y + 5 * u);
-                      ship.lineTo(shipX + 6 * u, y + 5 * u);
-                      ship.close();
-                      p.setColor(Color.CYAN);
-                      c.drawPath(ship, p);
+                      c.save();
+                      if (shake > 0 && !over) c.translate((r.nextFloat() - 0.5f) * u * 3, (r.nextFloat() - 0.5f) * u * 3);
+
+                      for (float[] q : bullets) {
+                          glow(c, q[0], q[1], 2.5f * u, Color.rgb(255, 200, 40));
+                          p.setColor(Color.WHITE);
+                          c.drawRect(q[0] - u * 0.3f, q[1] - 2 * u, q[0] + u * 0.3f, q[1] + u, p);
+                      }
+                      for (float[] e : enemies) jet(c, e[0], e[1], -1, Color.rgb(150, 45, 45), Color.rgb(95, 30, 35));
+                      if (!over) jet(c, shipX, h - 18 * u, 1, Color.rgb(195, 205, 215), Color.rgb(110, 125, 145));
+                      for (float[] k : sparks) {
+                          int alpha = (int) Math.min(255, k[4] * 10);
+                          glow(c, k[0], k[1], (1 + k[4] / 10f) * u, Color.argb(alpha, 255, 90 + (int) k[4] * 4, 20));
+                      }
+                      c.restore();
 
                       p.setColor(Color.WHITE);
                       p.setTextSize(5 * u);
