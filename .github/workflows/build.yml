@@ -1,0 +1,230 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Create game files
+        run: |
+          mkdir -p app/src/main/java/com/mygame/shooter
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.mygame.shooter'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.mygame.shooter'
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Space Shooter">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/mygame/shooter/MainActivity.java <<'EOF'
+          package com.mygame.shooter;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.os.Bundle;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import java.util.ArrayList;
+          import java.util.Random;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  setContentView(new Game(this));
+              }
+
+              static class Game extends View {
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  Random r = new Random();
+                  ArrayList<float[]> bullets = new ArrayList<>();
+                  ArrayList<float[]> enemies = new ArrayList<>();
+                  float[][] stars = new float[60][2];
+                  SharedPreferences save;
+                  float shipX, u;
+                  int score, best, lives, frame;
+                  boolean over;
+                  long last;
+
+                  Game(Context c) {
+                      super(c);
+                      save = c.getSharedPreferences("game", 0);
+                      best = save.getInt("best", 0);
+                      for (float[] s : stars) { s[0] = r.nextFloat(); s[1] = r.nextFloat(); }
+                      reset();
+                  }
+
+                  void reset() {
+                      bullets.clear();
+                      enemies.clear();
+                      score = 0;
+                      lives = 3;
+                      frame = 0;
+                      over = false;
+                  }
+
+                  @Override
+                  protected void onSizeChanged(int w, int h, int ow, int oh) {
+                      u = w / 100f;
+                      shipX = w / 2f;
+                  }
+
+                  void update() {
+                      int w = getWidth(), h = getHeight();
+                      float shipY = h - 18 * u;
+                      frame++;
+                      if (frame % 12 == 0) bullets.add(new float[]{shipX, shipY - 7 * u});
+                      int gap = Math.max(18, 55 - score / 5);
+                      if (frame % gap == 0) {
+                          float speed = u * (0.5f + Math.min(score, 200) / 250f);
+                          enemies.add(new float[]{6 * u + r.nextFloat() * (w - 12 * u), -5 * u, speed});
+                      }
+                      for (int i = bullets.size() - 1; i >= 0; i--) {
+                          float[] q = bullets.get(i);
+                          q[1] -= 2.2f * u;
+                          if (q[1] < 0) bullets.remove(i);
+                      }
+                      for (int i = enemies.size() - 1; i >= 0; i--) {
+                          float[] e = enemies.get(i);
+                          e[1] += e[2];
+                          boolean dead = false;
+                          for (int j = bullets.size() - 1; j >= 0; j--) {
+                              float[] q = bullets.get(j);
+                              if (Math.hypot(q[0] - e[0], q[1] - e[1]) < 6 * u) {
+                                  bullets.remove(j);
+                                  score++;
+                                  dead = true;
+                                  break;
+                              }
+                          }
+                          if (!dead && (e[1] > h || Math.hypot(shipX - e[0], shipY - e[1]) < 10 * u)) {
+                              lives--;
+                              dead = true;
+                          }
+                          if (dead) enemies.remove(i);
+                      }
+                      if (lives <= 0) {
+                          over = true;
+                          if (score > best) {
+                              best = score;
+                              save.edit().putInt("best", best).apply();
+                          }
+                      }
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      int w = getWidth(), h = getHeight();
+                      long now = System.currentTimeMillis();
+                      if (!over && now - last >= 15) { last = now; update(); }
+
+                      c.drawColor(Color.rgb(8, 10, 30));
+                      p.setColor(Color.GRAY);
+                      for (float[] s : stars) c.drawCircle(s[0] * w, (s[1] * h + frame * 2) % h, u * 0.3f, p);
+
+                      p.setColor(Color.YELLOW);
+                      for (float[] q : bullets) c.drawRect(q[0] - u * 0.6f, q[1] - 2 * u, q[0] + u * 0.6f, q[1] + u, p);
+
+                      for (float[] e : enemies) {
+                          p.setColor(Color.rgb(230, 60, 60));
+                          c.drawCircle(e[0], e[1], 5 * u, p);
+                          p.setColor(Color.WHITE);
+                          c.drawCircle(e[0] - 2 * u, e[1], u, p);
+                          c.drawCircle(e[0] + 2 * u, e[1], u, p);
+                      }
+
+                      float y = h - 18 * u;
+                      Path ship = new Path();
+                      ship.moveTo(shipX, y - 7 * u);
+                      ship.lineTo(shipX - 6 * u, y + 5 * u);
+                      ship.lineTo(shipX + 6 * u, y + 5 * u);
+                      ship.close();
+                      p.setColor(Color.CYAN);
+                      c.drawPath(ship, p);
+
+                      p.setColor(Color.WHITE);
+                      p.setTextSize(5 * u);
+                      p.setTextAlign(Paint.Align.LEFT);
+                      c.drawText("Score: " + score, 4 * u, 10 * u, p);
+                      p.setTextAlign(Paint.Align.RIGHT);
+                      c.drawText("Lives: " + Math.max(lives, 0), w - 4 * u, 10 * u, p);
+
+                      if (over) {
+                          p.setTextAlign(Paint.Align.CENTER);
+                          p.setTextSize(10 * u);
+                          c.drawText("GAME OVER", w / 2f, h / 2f - 8 * u, p);
+                          p.setTextSize(5 * u);
+                          c.drawText("Best: " + best, w / 2f, h / 2f + 2 * u, p);
+                          c.drawText("Dobara khelne ke liye tap karein", w / 2f, h / 2f + 12 * u, p);
+                      }
+                      postInvalidateOnAnimation();
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      if (over && e.getAction() == MotionEvent.ACTION_DOWN) reset();
+                      shipX = e.getX();
+                      return true;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build
+        run: gradle :app:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpaceShooter-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
